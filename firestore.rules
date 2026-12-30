@@ -1,0 +1,926 @@
+rules_version = '2';
+
+// ===============================================================
+// RASHID BUSINESS SYSTEM — Cloud Firestore Security Rules
+// ===============================================================
+// Assumed Data Model (multi-tenant store architecture)
+//
+// Collection: users/{uid}
+//   Document ID: Firebase Auth UID
+//   Fields:
+//     - uid: string (required, immutable, == uid)
+//     - displayName: string (required, 1..120)
+//     - email: string (required, valid email, 3..160)
+//     - photoURL: string | null (optional, <= 500, empty or http/https URL)
+//     - activeStoreId: string | null (optional, null or 1..120)
+//     - createdAt: timestamp (required, immutable, == request.time on create)
+//     - updatedAt: timestamp (required, == request.time)
+//
+// Collection: stores/{storeId}
+//   Document ID: auto-generated or client-assigned store ID (<= 128 chars)
+//   Note: Document ID is not duplicated inside the document body.
+//   Fields:
+//     - name: string (required, 2..120)
+//     - category: string (required, 1..80)
+//     - currency: string (required, 2..10)
+//     - currencyLabel: string (required, 1..40)
+//     - phone: string (required, 0..40)
+//     - address: string (required, 0..240)
+//     - invoiceFooter: string (required, 0..240)
+//     - lowStockThreshold: number (required, 0..10000)
+//     - taxEnabled: bool (required)
+//     - taxRate: number (required, 0..100)
+//     - ownerId: string (required, immutable, == request.auth.uid on create)
+//     - createdAt: timestamp (required, immutable, == request.time on create)
+//     - updatedAt: timestamp (required, == request.time)
+//
+// Subcollection: stores/{storeId}/members/{memberUid}
+//   Document ID: member Firebase Auth UID
+//   Fields:
+//     - uid: string (required, immutable, == memberUid)
+//     - email: string (required, immutable, valid email, 3..160)
+//     - displayName: string (required, 1..120)
+//     - role: string (required, 'owner'|'manager'|'cashier'|'accountant'|'inventory')
+//     - active: bool (required, true on create)
+//     - permissions: map (required, only allowed 9 keys, all bool)
+//     - invitedBy: string (required, immutable, 1..128)
+//     - createdAt: timestamp (required, immutable, == request.time on create)
+//     - updatedAt: timestamp (required, == request.time)
+//
+// Subcollection: stores/{storeId}/invites/{emailLower}
+//   Document ID: lowercase invited email address
+//   Fields:
+//     - email: string (required, immutable, valid email, == emailLower)
+//     - displayName: string (optional, 0..120)
+//     - role: string (required, 'manager'|'cashier'|'accountant'|'inventory')
+//     - permissions: map (required, only allowed 9 keys, all bool)
+//     - status: string (required, 'pending'|'accepted'|'revoked')
+//     - invitedBy: string (required, immutable, == request.auth.uid on create)
+//     - createdAt: timestamp (required, immutable, == request.time on create)
+//     - updatedAt: timestamp (required, == request.time)
+//
+// Subcollection: stores/{storeId}/products/{productId}
+//   Fields:
+//     - name: string (required, 1..160)
+//     - sku: string (optional, 0..80)
+//     - barcode: string (optional, 0..80)
+//     - category: string (optional, 0..80)
+//     - costPrice: number (required, 0..1000000000)
+//     - salePrice: number (required, 0..1000000000)
+//     - quantity: number (required, 0..100000000)
+//     - minStock: number (optional, 0..100000000)
+//     - unit: string (optional, 0..40)
+//     - notes: string (optional, 0..1000)
+//     - createdBy: string (required, immutable, == request.auth.uid on create)
+//     - createdAt: timestamp (required, immutable, == request.time on create)
+//     - updatedAt: timestamp (required, == request.time)
+//
+// Subcollection: stores/{storeId}/customers/{customerId}
+//   Fields:
+//     - name: string (required, 1..160)
+//     - phone: string (optional, 0..40)
+//     - email: string | null (optional, empty or valid email, <= 160)
+//     - address: string (optional, 0..240)
+//     - balanceDue: number (required, 0..1000000000)
+//     - notes: string (optional, 0..1000)
+//     - createdBy: string (required, immutable, == request.auth.uid on create)
+//     - createdAt: timestamp (required, immutable, == request.time on create)
+//     - updatedAt: timestamp (required, == request.time)
+//
+// Subcollection: stores/{storeId}/suppliers/{supplierId}
+//   Fields:
+//     - name: string (required, 1..160)
+//     - phone: string (optional, 0..40)
+//     - company: string (optional, 0..160)
+//     - balanceOwed: number (required, 0..1000000000)
+//     - notes: string (optional, 0..1000)
+//     - createdBy: string (required, immutable, == request.auth.uid on create)
+//     - createdAt: timestamp (required, immutable, == request.time on create)
+//     - updatedAt: timestamp (required, == request.time)
+//
+// Subcollection: stores/{storeId}/sales/{saleId}
+//   Fields:
+//     - invoiceNumber: string (required, 1..60)
+//     - type: string (required, 'sale'|'return')
+//     - customerId: string | null (optional, null or 1..128)
+//     - customerName: string (optional, 0..160)
+//     - items: list (required, size 1..100; items[0] strictly validated)
+//     - subtotal: number (required, 0..1000000000)
+//     - discount: number (required, 0..1000000000)
+//     - total: number (required, 0..1000000000)
+//     - paidAmount: number (required, 0..1000000000)
+//     - dueAmount: number (required, 0..1000000000)
+//     - paymentMethod: string (required, 'cash'|'card'|'transfer'|'credit')
+//     - costTotal: number (required, 0..1000000000)
+//     - profit: number (optional, -1000000000..1000000000)
+//     - notes: string (optional, 0..1000)
+//     - createdBy: string (required, immutable, == request.auth.uid on create)
+//     - createdByName: string (optional, 0..120)
+//     - createdAt: timestamp (required, immutable, == request.time on create)
+//
+// Subcollection: stores/{storeId}/purchases/{purchaseId}
+//   Fields:
+//     - invoiceNumber: string (required, 1..60)
+//     - supplierId: string | null (optional, null or 1..128)
+//     - supplierName: string (optional, 0..160)
+//     - items: list (required, size 1..100; items[0] strictly validated)
+//     - total: number (required, 0..1000000000)
+//     - paidAmount: number (required, 0..1000000000)
+//     - dueAmount: number (required, 0..1000000000)
+//     - notes: string (optional, 0..1000)
+//     - createdBy: string (required, immutable, == request.auth.uid on create)
+//     - createdByName: string (optional, 0..120)
+//     - createdAt: timestamp (required, immutable, == request.time on create)
+//
+// Subcollection: stores/{storeId}/transactions/{txId}
+//   Fields:
+//     - type: string (required, 'expense'|'income'|'customer_payment'|'supplier_payment')
+//     - category: string (optional, 0..80)
+//     - amount: number (required, > 0 and <= 1000000000)
+//     - description: string (optional, 0..500)
+//     - paymentMethod: string (required, 'cash'|'card'|'transfer')
+//     - referenceId: string | null (optional, null or 1..128)
+//     - createdBy: string (required, immutable, == request.auth.uid on create)
+//     - createdByName: string (optional, 0..120)
+//     - createdAt: timestamp (required, immutable, == request.time on create)
+//
+// Subcollection: stores/{storeId}/backups/{backupId}
+//   Fields:
+//     - label: string (required, 1..160)
+//     - counts: map (required, allowed collection keys, non-negative numbers)
+//     - createdBy: string (required, immutable, == request.auth.uid on create)
+//     - createdByName: string (optional, 0..120)
+//     - createdAt: timestamp (required, immutable, == request.time on create)
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Core Primitive & Schema Helpers
+    // ===============================================================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidString(v, minLen, maxLen) {
+      return v is string && v.size() >= minLen && v.size() <= maxLen;
+    }
+
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+        isValidString(data[field], minLen, maxLen);
+    }
+
+    function isValidNullableString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        isValidString(data[field], minLen, maxLen);
+    }
+
+    function isValidNumber(v, minVal, maxVal) {
+      return (v is int || v is float) && v >= minVal && v <= maxVal;
+    }
+
+    function isValidOptionalNumber(data, field, minVal, maxVal) {
+      return !(field in data) ||
+        isValidNumber(data[field], minVal, maxVal);
+    }
+
+    function isValidUrl(url) {
+      return url is string &&
+        url.size() <= 500 &&
+        (url.matches("^https://.*") || url.matches("^http://.*"));
+    }
+
+    function isValidEmail(email) {
+      return isValidString(email, 3, 160) &&
+        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidOptionalEmail(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is string && (data[field].size() == 0 || isValidEmail(data[field])));
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function hasVerifiedEmail() {
+      return isSignedIn() &&
+        request.auth.token.get('email', null) is string &&
+        request.auth.token.get('email', '').size() > 0 &&
+        request.auth.token.get('email_verified', false) == true;
+    }
+
+    function normalizedTokenEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    // ===============================================================
+    // Multi-Tenant Path & RBAC Helpers
+    // ===============================================================
+
+    function storePath(storeId) {
+      return /databases/$(database)/documents/stores/$(storeId);
+    }
+
+    function memberPath(storeId, uid) {
+      return /databases/$(database)/documents/stores/$(storeId)/members/$(uid);
+    }
+
+    function invitePath(storeId, emailLower) {
+      return /databases/$(database)/documents/stores/$(storeId)/invites/$(emailLower);
+    }
+
+    function memberData(storeId) {
+      return get(memberPath(storeId, request.auth.uid)).data;
+    }
+
+    function isMember(storeId) {
+      return isSignedIn() &&
+        exists(memberPath(storeId, request.auth.uid)) &&
+        memberData(storeId).get('active', false) == true;
+    }
+
+    function hasRole(storeId, roles) {
+      return isMember(storeId) &&
+        memberData(storeId).get('role', '') in roles;
+    }
+
+    function isStoreOwner(storeId) {
+      return hasRole(storeId, ['owner']);
+    }
+
+    function isStoreManager(storeId) {
+      return hasRole(storeId, ['owner', 'manager']);
+    }
+
+    function allowedPermissionKeys() {
+      return [
+        'pos',
+        'products',
+        'purchases',
+        'customers',
+        'finance',
+        'reports',
+        'backup',
+        'staff',
+        'settings'
+      ];
+    }
+
+    function storeOpsPermissions() {
+      return [
+        'pos',
+        'products',
+        'purchases',
+        'customers',
+        'finance',
+        'reports',
+        'backup'
+      ];
+    }
+
+    function hasPerm(storeId, perm) {
+      return isMember(storeId) && (
+        memberData(storeId).get('role', '') == 'owner' ||
+        (memberData(storeId).get('role', '') == 'manager' && perm in storeOpsPermissions()) ||
+        memberData(storeId).get('permissions', {}).get(perm, false) == true
+      );
+    }
+
+    function isValidPermissions(perms) {
+      return perms is map &&
+        perms.keys().hasOnly(allowedPermissionKeys()) &&
+        perms.get('pos', false) is bool &&
+        perms.get('products', false) is bool &&
+        perms.get('purchases', false) is bool &&
+        perms.get('customers', false) is bool &&
+        perms.get('finance', false) is bool &&
+        perms.get('reports', false) is bool &&
+        perms.get('backup', false) is bool &&
+        perms.get('staff', false) is bool &&
+        perms.get('settings', false) is bool;
+    }
+
+    function hasNoPrivilegedManagerPerms(perms) {
+      return perms.get('staff', false) == false &&
+        perms.get('settings', false) == false;
+    }
+
+    function isValidInvoiceItem(item) {
+      return item is map &&
+        hasOnlyAllowedFields(item, [
+          'productId', 'name', 'quantity', 'unitPrice', 'unitCost', 'total'
+        ]) &&
+        hasRequiredFields(item, [
+          'productId', 'name', 'quantity', 'unitPrice', 'unitCost', 'total'
+        ]) &&
+        isValidString(item.productId, 1, 128) &&
+        isValidString(item.name, 1, 160) &&
+        (item.quantity is int || item.quantity is float) &&
+        item.quantity > 0 && item.quantity <= 10000000 &&
+        isValidNumber(item.unitPrice, 0, 1000000000) &&
+        isValidNumber(item.unitCost, 0, 1000000000) &&
+        isValidNumber(item.total, 0, 1000000000);
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update)
+    // ===============================================================
+
+    function isValidUserProfile(data, uid) {
+      return hasOnlyAllowedFields(data, [
+          'uid', 'displayName', 'email', 'photoURL',
+          'activeStoreId', 'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields(data, [
+          'uid', 'displayName', 'email', 'createdAt', 'updatedAt'
+        ]) &&
+        data.uid == uid &&
+        isValidString(data.uid, 1, 128) &&
+        isValidString(data.displayName, 1, 120) &&
+        isValidEmail(data.email) &&
+        (!('photoURL' in data) ||
+          data.photoURL == null ||
+          (data.photoURL is string &&
+            data.photoURL.size() <= 500 &&
+            (data.photoURL.size() == 0 || isValidUrl(data.photoURL)))) &&
+        isValidNullableString(data, 'activeStoreId', 1, 120) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStore(data) {
+      return hasOnlyAllowedFields(data, [
+          'name', 'category', 'currency', 'currencyLabel',
+          'phone', 'address', 'invoiceFooter',
+          'lowStockThreshold', 'taxEnabled', 'taxRate',
+          'ownerId', 'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields(data, [
+          'name', 'category', 'currency', 'currencyLabel',
+          'phone', 'address', 'invoiceFooter',
+          'lowStockThreshold', 'taxEnabled', 'taxRate',
+          'ownerId', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidString(data.name, 2, 120) &&
+        isValidString(data.category, 1, 80) &&
+        isValidString(data.currency, 2, 10) &&
+        isValidString(data.currencyLabel, 1, 40) &&
+        isValidString(data.phone, 0, 40) &&
+        isValidString(data.address, 0, 240) &&
+        isValidString(data.invoiceFooter, 0, 240) &&
+        isValidNumber(data.lowStockThreshold, 0, 10000) &&
+        data.taxEnabled is bool &&
+        isValidNumber(data.taxRate, 0, 100) &&
+        isValidString(data.ownerId, 1, 128) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMember(data, memberUid) {
+      return hasOnlyAllowedFields(data, [
+          'uid', 'email', 'displayName', 'role', 'active',
+          'permissions', 'invitedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields(data, [
+          'uid', 'email', 'displayName', 'role', 'active',
+          'permissions', 'invitedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.uid == memberUid &&
+        isValidString(data.uid, 1, 128) &&
+        isValidEmail(data.email) &&
+        isValidString(data.displayName, 1, 120) &&
+        data.role in ['owner', 'manager', 'cashier', 'accountant', 'inventory'] &&
+        data.active is bool &&
+        isValidPermissions(data.permissions) &&
+        isValidString(data.invitedBy, 1, 128) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidInvite(data, emailLower) {
+      return emailLower == emailLower.lower() &&
+        hasOnlyAllowedFields(data, [
+          'email', 'displayName', 'role', 'permissions',
+          'status', 'invitedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields(data, [
+          'email', 'role', 'permissions', 'status',
+          'invitedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidEmail(data.email) &&
+        data.email == emailLower &&
+        isValidOptionalString(data, 'displayName', 0, 120) &&
+        data.role in ['manager', 'cashier', 'accountant', 'inventory'] &&
+        isValidPermissions(data.permissions) &&
+        data.status in ['pending', 'accepted', 'revoked'] &&
+        isValidString(data.invitedBy, 1, 128) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidProduct(data) {
+      return hasOnlyAllowedFields(data, [
+          'name', 'sku', 'barcode', 'category',
+          'costPrice', 'salePrice', 'quantity', 'minStock',
+          'unit', 'notes', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields(data, [
+          'name', 'costPrice', 'salePrice', 'quantity',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidString(data.name, 1, 160) &&
+        isValidOptionalString(data, 'sku', 0, 80) &&
+        isValidOptionalString(data, 'barcode', 0, 80) &&
+        isValidOptionalString(data, 'category', 0, 80) &&
+        isValidNumber(data.costPrice, 0, 1000000000) &&
+        isValidNumber(data.salePrice, 0, 1000000000) &&
+        isValidNumber(data.quantity, 0, 100000000) &&
+        isValidOptionalNumber(data, 'minStock', 0, 100000000) &&
+        isValidOptionalString(data, 'unit', 0, 40) &&
+        isValidOptionalString(data, 'notes', 0, 1000) &&
+        isValidString(data.createdBy, 1, 128) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCustomer(data) {
+      return hasOnlyAllowedFields(data, [
+          'name', 'phone', 'email', 'address',
+          'balanceDue', 'notes', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields(data, [
+          'name', 'balanceDue', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidString(data.name, 1, 160) &&
+        isValidOptionalString(data, 'phone', 0, 40) &&
+        isValidOptionalEmail(data, 'email') &&
+        isValidOptionalString(data, 'address', 0, 240) &&
+        isValidNumber(data.balanceDue, 0, 1000000000) &&
+        isValidOptionalString(data, 'notes', 0, 1000) &&
+        isValidString(data.createdBy, 1, 128) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSupplier(data) {
+      return hasOnlyAllowedFields(data, [
+          'name', 'phone', 'company',
+          'balanceOwed', 'notes', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields(data, [
+          'name', 'balanceOwed', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidString(data.name, 1, 160) &&
+        isValidOptionalString(data, 'phone', 0, 40) &&
+        isValidOptionalString(data, 'company', 0, 160) &&
+        isValidNumber(data.balanceOwed, 0, 1000000000) &&
+        isValidOptionalString(data, 'notes', 0, 1000) &&
+        isValidString(data.createdBy, 1, 128) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSale(data) {
+      return hasOnlyAllowedFields(data, [
+          'invoiceNumber', 'type', 'customerId', 'customerName',
+          'items', 'subtotal', 'discount', 'total',
+          'paidAmount', 'dueAmount', 'paymentMethod',
+          'costTotal', 'profit', 'notes',
+          'createdBy', 'createdByName', 'createdAt'
+        ]) &&
+        hasRequiredFields(data, [
+          'invoiceNumber', 'type', 'items',
+          'subtotal', 'discount', 'total',
+          'paidAmount', 'dueAmount', 'paymentMethod',
+          'costTotal', 'createdBy', 'createdAt'
+        ]) &&
+        isValidString(data.invoiceNumber, 1, 60) &&
+        data.type in ['sale', 'return'] &&
+        isValidNullableString(data, 'customerId', 1, 128) &&
+        isValidOptionalString(data, 'customerName', 0, 160) &&
+        data.items is list &&
+        data.items.size() >= 1 &&
+        data.items.size() <= 100 &&
+        isValidInvoiceItem(data.items[0]) &&
+        isValidNumber(data.subtotal, 0, 1000000000) &&
+        isValidNumber(data.discount, 0, 1000000000) &&
+        isValidNumber(data.total, 0, 1000000000) &&
+        isValidNumber(data.paidAmount, 0, 1000000000) &&
+        isValidNumber(data.dueAmount, 0, 1000000000) &&
+        data.paymentMethod in ['cash', 'card', 'transfer', 'credit'] &&
+        isValidNumber(data.costTotal, 0, 1000000000) &&
+        isValidOptionalNumber(data, 'profit', -1000000000, 1000000000) &&
+        isValidOptionalString(data, 'notes', 0, 1000) &&
+        isValidString(data.createdBy, 1, 128) &&
+        isValidOptionalString(data, 'createdByName', 0, 120) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidPurchase(data) {
+      return hasOnlyAllowedFields(data, [
+          'invoiceNumber', 'supplierId', 'supplierName',
+          'items', 'total', 'paidAmount', 'dueAmount',
+          'notes', 'createdBy', 'createdByName', 'createdAt'
+        ]) &&
+        hasRequiredFields(data, [
+          'invoiceNumber', 'items', 'total',
+          'paidAmount', 'dueAmount', 'createdBy', 'createdAt'
+        ]) &&
+        isValidString(data.invoiceNumber, 1, 60) &&
+        isValidNullableString(data, 'supplierId', 1, 128) &&
+        isValidOptionalString(data, 'supplierName', 0, 160) &&
+        data.items is list &&
+        data.items.size() >= 1 &&
+        data.items.size() <= 100 &&
+        isValidInvoiceItem(data.items[0]) &&
+        isValidNumber(data.total, 0, 1000000000) &&
+        isValidNumber(data.paidAmount, 0, 1000000000) &&
+        isValidNumber(data.dueAmount, 0, 1000000000) &&
+        isValidOptionalString(data, 'notes', 0, 1000) &&
+        isValidString(data.createdBy, 1, 128) &&
+        isValidOptionalString(data, 'createdByName', 0, 120) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidTransaction(data) {
+      return hasOnlyAllowedFields(data, [
+          'type', 'category', 'amount', 'description',
+          'paymentMethod', 'referenceId',
+          'createdBy', 'createdByName', 'createdAt'
+        ]) &&
+        hasRequiredFields(data, [
+          'type', 'amount', 'paymentMethod', 'createdBy', 'createdAt'
+        ]) &&
+        data.type in ['expense', 'income', 'customer_payment', 'supplier_payment'] &&
+        isValidOptionalString(data, 'category', 0, 80) &&
+        (data.amount is int || data.amount is float) &&
+        data.amount > 0 && data.amount <= 1000000000 &&
+        isValidOptionalString(data, 'description', 0, 500) &&
+        data.paymentMethod in ['cash', 'card', 'transfer'] &&
+        isValidNullableString(data, 'referenceId', 1, 128) &&
+        isValidString(data.createdBy, 1, 128) &&
+        isValidOptionalString(data, 'createdByName', 0, 120) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidBackupCounts(counts) {
+      return counts is map &&
+        counts.size() <= 8 &&
+        counts.keys().hasOnly([
+          'products', 'customers', 'suppliers', 'sales',
+          'purchases', 'transactions', 'members', 'invites'
+        ]) &&
+        isValidNumber(counts.get('products', 0), 0, 100000000) &&
+        isValidNumber(counts.get('customers', 0), 0, 100000000) &&
+        isValidNumber(counts.get('suppliers', 0), 0, 100000000) &&
+        isValidNumber(counts.get('sales', 0), 0, 100000000) &&
+        isValidNumber(counts.get('purchases', 0), 0, 100000000) &&
+        isValidNumber(counts.get('transactions', 0), 0, 100000000) &&
+        isValidNumber(counts.get('members', 0), 0, 100000000) &&
+        isValidNumber(counts.get('invites', 0), 0, 100000000);
+    }
+
+    function isValidBackup(data) {
+      return hasOnlyAllowedFields(data, [
+          'label', 'counts', 'createdBy', 'createdByName', 'createdAt'
+        ]) &&
+        hasRequiredFields(data, [
+          'label', 'counts', 'createdBy', 'createdAt'
+        ]) &&
+        isValidString(data.label, 1, 160) &&
+        isValidBackupCounts(data.counts) &&
+        isValidString(data.createdBy, 1, 128) &&
+        isValidOptionalString(data, 'createdByName', 0, 120) &&
+        data.createdAt is timestamp;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // ---------------------------------------------------------------
+    // users/{uid}: Private user profile (contains PII: email)
+    // ---------------------------------------------------------------
+    match /users/{uid} {
+      allow read: if isSignedIn() && request.auth.uid == uid;
+
+      allow create: if isSignedIn() &&
+        request.auth.uid == uid &&
+        isValidUserProfile(request.resource.data, uid) &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time;
+
+      allow update: if isSignedIn() &&
+        request.auth.uid == uid &&
+        isValidUserProfile(request.resource.data, uid) &&
+        areImmutableFieldsUnchanged(['uid', 'createdAt']) &&
+        request.resource.data.updatedAt == request.time;
+
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------------
+    // stores/{storeId}: Multi-tenant store metadata & settings
+    // ---------------------------------------------------------------
+    match /stores/{storeId} {
+      allow read: if isSignedIn() &&
+        (resource.data.get('ownerId', '') == request.auth.uid || isMember(storeId));
+
+      allow create: if isSignedIn() &&
+        storeId.size() >= 1 && storeId.size() <= 128 &&
+        request.resource.data.ownerId == request.auth.uid &&
+        isValidStore(request.resource.data) &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time;
+
+      allow update: if isSignedIn() &&
+        (
+          isStoreOwner(storeId) ||
+          resource.data.get('ownerId', '') == request.auth.uid ||
+          (hasRole(storeId, ['manager']) &&
+            memberData(storeId).get('permissions', {}).get('settings', false) == true)
+        ) &&
+        isValidStore(request.resource.data) &&
+        areImmutableFieldsUnchanged(['ownerId', 'createdAt']) &&
+        request.resource.data.updatedAt == request.time;
+
+      allow delete: if isSignedIn() &&
+        (isStoreOwner(storeId) || resource.data.get('ownerId', '') == request.auth.uid);
+
+      // -------------------------------------------------------------
+      // stores/{storeId}/members/{memberUid}: Tenant membership & RBAC
+      // -------------------------------------------------------------
+      match /members/{memberUid} {
+        allow read: if isSignedIn() &&
+          (request.auth.uid == memberUid || isStoreManager(storeId));
+
+        allow create: if isSignedIn() &&
+          memberUid == request.auth.uid &&
+          isValidMember(request.resource.data, memberUid) &&
+          request.resource.data.active == true &&
+          request.resource.data.createdAt == request.time &&
+          request.resource.data.updatedAt == request.time &&
+          (
+            // (a) Atomic store creation bootstrap
+            (
+              request.resource.data.role == 'owner' &&
+              request.resource.data.invitedBy == request.auth.uid &&
+              existsAfter(storePath(storeId)) &&
+              getAfter(storePath(storeId)).data.get('ownerId', '') == request.auth.uid
+            ) ||
+            // (b) Verified-email invite acceptance (role & permissions locked to invite)
+            (
+              hasVerifiedEmail() &&
+              exists(invitePath(storeId, normalizedTokenEmail())) &&
+              get(invitePath(storeId, normalizedTokenEmail())).data.get('status', '') == 'pending' &&
+              request.resource.data.role in ['manager', 'cashier', 'accountant', 'inventory'] &&
+              request.resource.data.role == get(invitePath(storeId, normalizedTokenEmail())).data.get('role', '') &&
+              request.resource.data.permissions == get(invitePath(storeId, normalizedTokenEmail())).data.get('permissions', {}) &&
+              request.resource.data.invitedBy == get(invitePath(storeId, normalizedTokenEmail())).data.get('invitedBy', '') &&
+              request.resource.data.email.lower() == normalizedTokenEmail()
+            )
+          );
+
+        allow update: if isSignedIn() &&
+          isValidMember(request.resource.data, memberUid) &&
+          areImmutableFieldsUnchanged(['uid', 'email', 'invitedBy', 'createdAt']) &&
+          request.resource.data.updatedAt == request.time &&
+          (
+            // Owner updates any non-owner member; cannot demote/modify owner role
+            (
+              isStoreOwner(storeId) &&
+              resource.data.get('role', '') != 'owner' &&
+              request.resource.data.role != 'owner'
+            ) ||
+            // Manager updates only non-owner/non-manager members; cannot escalate or grant staff/settings
+            (
+              hasRole(storeId, ['manager']) &&
+              resource.data.get('role', '') in ['cashier', 'accountant', 'inventory'] &&
+              request.resource.data.role in ['cashier', 'accountant', 'inventory'] &&
+              hasNoPrivilegedManagerPerms(request.resource.data.permissions)
+            )
+          );
+
+        allow delete: if isSignedIn() &&
+          (
+            (isStoreOwner(storeId) && resource.data.get('role', '') != 'owner') ||
+            (hasRole(storeId, ['manager']) &&
+              resource.data.get('role', '') in ['cashier', 'accountant', 'inventory'])
+          );
+      }
+
+      // -------------------------------------------------------------
+      // stores/{storeId}/invites/{emailLower}: Staff email invitations
+      // -------------------------------------------------------------
+      match /invites/{emailLower} {
+        allow read: if isSignedIn() &&
+          (
+            isStoreManager(storeId) ||
+            (hasVerifiedEmail() && normalizedTokenEmail() == emailLower)
+          );
+
+        allow create: if isSignedIn() &&
+          isValidInvite(request.resource.data, emailLower) &&
+          request.resource.data.status == 'pending' &&
+          request.resource.data.email == emailLower &&
+          request.resource.data.invitedBy == request.auth.uid &&
+          request.resource.data.createdAt == request.time &&
+          request.resource.data.updatedAt == request.time &&
+          (
+            (isStoreOwner(storeId) &&
+              request.resource.data.role in ['manager', 'cashier', 'accountant', 'inventory']) ||
+            (hasRole(storeId, ['manager']) &&
+              request.resource.data.role in ['cashier', 'accountant', 'inventory'] &&
+              hasNoPrivilegedManagerPerms(request.resource.data.permissions))
+          );
+
+        allow update: if isSignedIn() &&
+          isValidInvite(request.resource.data, emailLower) &&
+          areImmutableFieldsUnchanged(['email', 'invitedBy', 'createdAt']) &&
+          request.resource.data.updatedAt == request.time &&
+          (
+            (isStoreOwner(storeId) &&
+              request.resource.data.role in ['manager', 'cashier', 'accountant', 'inventory']) ||
+            (hasRole(storeId, ['manager']) &&
+              resource.data.get('role', '') in ['cashier', 'accountant', 'inventory'] &&
+              request.resource.data.role in ['cashier', 'accountant', 'inventory'] &&
+              hasNoPrivilegedManagerPerms(request.resource.data.permissions)) ||
+            // Invited verified user may ONLY transition pending -> accepted and updatedAt
+            (hasVerifiedEmail() &&
+              normalizedTokenEmail() == emailLower &&
+              resource.data.get('status', '') == 'pending' &&
+              request.resource.data.status == 'accepted' &&
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt']))
+          );
+
+        allow delete: if isSignedIn() &&
+          (
+            isStoreOwner(storeId) ||
+            (hasRole(storeId, ['manager']) &&
+              resource.data.get('role', '') in ['cashier', 'accountant', 'inventory'])
+          );
+      }
+
+      // -------------------------------------------------------------
+      // stores/{storeId}/products/{productId}: Product catalog & stock
+      // -------------------------------------------------------------
+      match /products/{productId} {
+        allow read: if isMember(storeId);
+
+        allow create: if hasPerm(storeId, 'products') &&
+          isValidProduct(request.resource.data) &&
+          request.resource.data.createdBy == request.auth.uid &&
+          request.resource.data.createdAt == request.time &&
+          request.resource.data.updatedAt == request.time;
+
+        allow update: if isValidProduct(request.resource.data) &&
+          areImmutableFieldsUnchanged(['createdBy', 'createdAt']) &&
+          request.resource.data.updatedAt == request.time &&
+          (
+            hasPerm(storeId, 'products') ||
+            (hasPerm(storeId, 'pos') &&
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['quantity', 'updatedAt']) &&
+              isValidNumber(request.resource.data.quantity, 0, 100000000)) ||
+            (hasPerm(storeId, 'purchases') &&
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['quantity', 'costPrice', 'updatedAt']) &&
+              isValidNumber(request.resource.data.quantity, 0, 100000000) &&
+              isValidNumber(request.resource.data.costPrice, 0, 1000000000))
+          );
+
+        allow delete: if hasPerm(storeId, 'products');
+      }
+
+      // -------------------------------------------------------------
+      // stores/{storeId}/customers/{customerId}: Customers & receivables
+      // -------------------------------------------------------------
+      match /customers/{customerId} {
+        allow read: if isMember(storeId);
+
+        allow create: if (hasPerm(storeId, 'customers') || hasPerm(storeId, 'pos')) &&
+          isValidCustomer(request.resource.data) &&
+          request.resource.data.createdBy == request.auth.uid &&
+          request.resource.data.createdAt == request.time &&
+          request.resource.data.updatedAt == request.time;
+
+        allow update: if (hasPerm(storeId, 'customers') || hasPerm(storeId, 'pos')) &&
+          isValidCustomer(request.resource.data) &&
+          areImmutableFieldsUnchanged(['createdBy', 'createdAt']) &&
+          request.resource.data.updatedAt == request.time;
+
+        allow delete: if isStoreManager(storeId);
+      }
+
+      // -------------------------------------------------------------
+      // stores/{storeId}/suppliers/{supplierId}: Suppliers & payables
+      // -------------------------------------------------------------
+      match /suppliers/{supplierId} {
+        allow read: if isMember(storeId);
+
+        allow create: if hasPerm(storeId, 'purchases') &&
+          isValidSupplier(request.resource.data) &&
+          request.resource.data.createdBy == request.auth.uid &&
+          request.resource.data.createdAt == request.time &&
+          request.resource.data.updatedAt == request.time;
+
+        allow update: if hasPerm(storeId, 'purchases') &&
+          isValidSupplier(request.resource.data) &&
+          areImmutableFieldsUnchanged(['createdBy', 'createdAt']) &&
+          request.resource.data.updatedAt == request.time;
+
+        allow delete: if isStoreManager(storeId);
+      }
+
+      // -------------------------------------------------------------
+      // stores/{storeId}/sales/{saleId}: Sales & return invoices
+      // -------------------------------------------------------------
+      match /sales/{saleId} {
+        allow read: if isMember(storeId);
+
+        allow create: if (hasPerm(storeId, 'pos') || hasPerm(storeId, 'customers')) &&
+          isValidSale(request.resource.data) &&
+          request.resource.data.createdBy == request.auth.uid &&
+          request.resource.data.createdAt == request.time;
+
+        allow update: if isStoreManager(storeId) &&
+          isValidSale(request.resource.data) &&
+          areImmutableFieldsUnchanged(['createdBy', 'createdAt']);
+
+        allow delete: if isStoreManager(storeId);
+      }
+
+      // -------------------------------------------------------------
+      // stores/{storeId}/purchases/{purchaseId}: Purchase invoices
+      // -------------------------------------------------------------
+      match /purchases/{purchaseId} {
+        allow read: if isMember(storeId);
+
+        allow create: if hasPerm(storeId, 'purchases') &&
+          isValidPurchase(request.resource.data) &&
+          request.resource.data.createdBy == request.auth.uid &&
+          request.resource.data.createdAt == request.time;
+
+        allow update: if isStoreManager(storeId) &&
+          isValidPurchase(request.resource.data) &&
+          areImmutableFieldsUnchanged(['createdBy', 'createdAt']);
+
+        allow delete: if isStoreManager(storeId);
+      }
+
+      // -------------------------------------------------------------
+      // stores/{storeId}/transactions/{txId}: Ledger transactions
+      // -------------------------------------------------------------
+      match /transactions/{txId} {
+        allow read: if hasPerm(storeId, 'finance') || hasPerm(storeId, 'reports');
+
+        allow create: if hasPerm(storeId, 'finance') &&
+          isValidTransaction(request.resource.data) &&
+          request.resource.data.createdBy == request.auth.uid &&
+          request.resource.data.createdAt == request.time;
+
+        allow update: if isStoreManager(storeId) &&
+          isValidTransaction(request.resource.data) &&
+          areImmutableFieldsUnchanged(['createdBy', 'createdAt']);
+
+        allow delete: if isStoreManager(storeId);
+      }
+
+      // -------------------------------------------------------------
+      // stores/{storeId}/backups/{backupId}: Append-only backup records
+      // -------------------------------------------------------------
+      match /backups/{backupId} {
+        allow read: if hasPerm(storeId, 'backup');
+
+        allow create: if hasPerm(storeId, 'backup') &&
+          isValidBackup(request.resource.data) &&
+          request.resource.data.createdBy == request.auth.uid &&
+          request.resource.data.createdAt == request.time;
+
+        allow update: if false;
+
+        allow delete: if isStoreOwner(storeId);
+      }
+    }
+
+    // ===============================================================
+    // Default-Deny Catch-All
+    // ===============================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
